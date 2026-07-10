@@ -36,6 +36,7 @@ from projects.mmdet3d_plugin.datasets import custom_build_dataset
 from projects.mmdet3d_plugin.core.hooks import (
     PCGradOptimizerHook,
     ATTITTUDOptimizerHook,
+    AlignedAuxOptimizerHook,
 )
 
 
@@ -150,8 +151,14 @@ def custom_train_detector(
         inner = model.module if hasattr(model, 'module') else model
         inner._pcgrad_enabled = True
         grad_clip = cfg.optimizer_config.get('grad_clip', None)
-        optimizer_config = ATTITTUDOptimizerHook(
-            grad_clip=grad_clip, **attittud_cfg)
+        # Optional `type` selects the surgery hook (ATTITTUD vs AlignedAux).
+        attittud_cfg = dict(attittud_cfg)
+        hook_type = attittud_cfg.pop('type', 'ATTITTUDOptimizerHook')
+        hook_cls = {
+            'ATTITTUDOptimizerHook': ATTITTUDOptimizerHook,
+            'AlignedAuxOptimizerHook': AlignedAuxOptimizerHook,
+        }[hook_type]
+        optimizer_config = hook_cls(grad_clip=grad_clip, **attittud_cfg)
     elif pcgrad_cfg is not None:
         # Flip the per-task loss grouping inside SparseDetector.train_step
         inner = model.module if hasattr(model, 'module') else model
