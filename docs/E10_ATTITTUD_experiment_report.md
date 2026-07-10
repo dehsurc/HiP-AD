@@ -1,6 +1,6 @@
 # E10 ATTITTUD — Planning-aware per-sample gradient surgery 실험 보고서
 
-작성 2026-07-09 · HiP-AD nuScenes · 상태: ATTITTUD run 학습 중(iter ~80.5k/84.4k), 대조군 완주, 중간 eval 확보
+작성 2026-07-09 · 갱신 2026-07-10 · HiP-AD nuScenes · 상태: **ATTITTUD run 완주(iter_84390=6ep 상당) + 완주본 eval 확보**
 
 ---
 
@@ -9,7 +9,8 @@
 - **가설**: task 간 gradient 관계가 sample마다 다르므로 **batch=1**로 학습하고, ATTITTUD(Dery et al. 2021) 아이디어로 **planning gradient를 나침반 삼아 aux(det/map/motion/ego) gradient를 planning-aware하게 수정**하면 planning이 개선된다.
 - **구현**: `ATTITTUDOptimizerHook` — PCGrad식 "1 forward → task별 retain_graph backward"로 공유부 task-gradient 추출 → 최근 plan gradient의 SVD subspace(k≈4–6) 기준 good/bad/neutral 분해 → **good×1, bad×(−1), neutral×1** 재조합. batch1의 발산·노이즈는 **grad accumulation K=8 + NaN 가드 + BN freeze**로 대응.
 - **안정성 결과 (헤드라인)**: 동일 seed·동일 데이터에서 **수술 유무만** 차이. 대조군은 ego head 발산으로 nan-guard **21회 skip군집·ego_status 1e10 thrashing**, ATTITTUD는 **skip 0회·ego_status ~25로 수렴**. → 수술이 batch1 학습을 *가능하게* 만듦.
-- **성능 결과 (중간, iter_56260=5ep 상당)**: ATTITTUD가 baseline 6ep를 **plan L2(0.7395<0.7483)·map mAP(0.5318>0.5162) 모두 근소 우위**(1 epoch 덜 학습하고도). 단 **map 개선(+3%)이 plan 개선(+1.2%)보다 큼** → 이득의 주원천이 plan-특이 정렬이 아니라 일반 feature 학습(neutral 채널)일 가능성.
+- **성능 결과 (완주본, iter_84390=6ep 상당)**: ATTITTUD가 baseline 6ep를 **전 지표 큰 우위** — **plan L2 0.6632 vs 0.7473 (−11.3%)**, map mAP 0.5416 vs 0.5161 (+4.9%), det mAP 0.4084 vs 0.3747 (+9.0%), NDS 0.5155 vs 0.4963. 동일 6ep 노출(3ep base+3ep ATTITTUD)에서 straight-6ep 대비 명확 우위.
+- **⚠️ 예비(5ep)와 결론 반전**: 중간본(iter_56260=5ep)에선 plan 개선 1.2% < map 3%였으나, **마지막 에폭에서 plan L2가 0.736→0.663으로 급락**(map은 0.532→0.542로 소폭) → 완주본에선 **plan 개선(−11.3%)이 map(+4.9%)·det(+9%)보다 커짐**. "이득 원천이 neutral 채널"이라던 예비 devil은 완주 데이터에서 약화; planning 특이 이득이 후반에 발현.
 
 ---
 
@@ -90,28 +91,31 @@
 
 ego bad성분 반전(cos_plan −0.35, α_bad=−1)이 ego 발산을 실제 감쇠 = planning-aware 수술의 **안정화 부수효과**.
 
-### 6.2 성능 (val 6019, motion 제외 재평가, iter_56260=5ep 상당)
-| checkpoint | 상당 | plan L2 ↓ | map mAP ↑ | obj_col ↓ |
-|---|---|---|---|---|
-| baseline 3ep(시작점) | 3ep | 1.0395 | 0.4987 | 0.0089 |
-| baseline 6ep | 6ep | 0.7483 | 0.5162 | 0.0060 |
-| **ATTITTUD(iter_56260)** | **5ep** | **0.7395** | **0.5318** | 0.0073 |
+### 6.2 성능 (val 6019, full eval)
+| checkpoint | 상당 | plan L2 ↓ | map mAP ↑ | det mAP ↑ | NDS ↑ | obj_col ↓ |
+|---|---|---|---|---|---|---|
+| baseline 3ep(시작점=floor) | 3ep | 1.0337 | 0.4988 | 0.3723 | 0.4905 | 0.0089 |
+| baseline 6ep | 6ep | 0.7473 | 0.5161 | 0.3747 | 0.4963 | 0.0061 |
+| ATTITTUD(iter_56260) | 5ep | 0.7360 | 0.5322 | 0.4001 | 0.5111 | 0.0072 |
+| **ATTITTUD(iter_84390, 완주)** | **6ep** | **0.6632** | **0.5416** | **0.4084** | **0.5155** | 0.0069 |
 
-- ATTITTUD가 **5ep 상당인데 6ep baseline을 두 지표 모두 근소 우위**(1 epoch 덜 학습).
-- 단 **plan 개선 −0.0088(~1.2%) < map 개선 +0.0156(~3%)** → 이득 원천이 plan-특이 정렬(2% aligned)보다 **일반 aux feature(neutral 95%)**일 가능성.
+- ATTITTUD 완주본 plan L2 timestep별: 0.2175 / 0.3360 / 0.4743 / 0.6343 / 0.8159 / 1.0194 (avg **0.6632**).
+- **완주본이 straight-6ep를 전 지표 큰 우위**: plan L2 **−11.3%**, map +4.9%, det +9.0%, NDS +3.9%. 동일 6ep 노출(3ep base + 3ep ATTITTUD)에서 명확한 이득.
+- **후반 급개선**: iter_56260(5ep)→iter_84390(6ep) 마지막 에폭에 plan L2 0.736→0.663. map은 0.532→0.542 소폭. → 완주본에선 **plan 이득이 map/det 이득을 상회**.
 
 ### 6.3 주의(확정 아님)
-1. iter_56260은 **5ep 상당(2ep 수술)** — full 3ep 완주본이 진짜 6ep 등가 비교. 현재 preliminary.
-2. 단일 seed·단일 eval, error bar 없음. plan 1.2% 차이는 노이즈 가능. map 3%가 견고.
-3. baseline 6ep는 처음부터 6ep라 "3ep+3ep 일반학습" 완벽 등가 아님. motion minADE는 eval DB 경로 문제로 미측정.
+1. 완주본(iter_84390)은 **정확히 6ep 등가**(3ep base + 3ep 수술) → straight-6ep와 공정 비교. plan L2 −11.3%는 노이즈로 보기 어려운 큰 폭.
+2. 그래도 **단일 seed·단일 eval**, error bar 없음 — 반복(seed 2~3) 필요.
+3. baseline 6ep는 처음부터 6ep라 "3ep+3ep 일반 finetune" 완벽 등가는 아님. 이상적 대조는 **동일 3ep 시작점 + batch16 일반 3ep finetune**(수술 없는 동일 예산). motion minADE는 eval DB 경로 문제로 미측정.
+4. plan 급개선이 **후반 에폭**에 집중 → lr 후반 감소(cosine)와 겹침. 수술 고유효과 vs 학습 스케줄 효과 분리를 위해 대조군 동일 스케줄 필요.
 
 ---
 
 ## 7. 해석 (steelman / devil)
 
-**Steelman**: 수술이 planning뿐 아니라 **학습 안정성**이라는 강한 부수효과를 냄(대조군 붕괴 대비). map/plan 모두 근소 우위. det/map은 plan과 거의 직교(neutral 유지되어 정상 학습)라 충돌 없이 개선.
+**Steelman(완주본으로 강화)**: 수술이 (1) batch1 **학습 안정성**(대조군 붕괴 대비 skip 0)과 (2) **전 지표 성능**(완주본 plan L2 −11.3%, det/map/NDS 모두 우위)을 동시에 냄. plan 이득이 후반에 map/det을 상회 → "일반 feature 부수효과"만으론 설명 곤란, planning 특이 이득 존재 시사.
 
-**Devil**: **이득의 주원천이 neutral 채널(일반 feature 학습)**일 개연 — map 개선 > plan 개선이 이를 시사. plan-특이 정렬 성분은 2%뿐이라 "정렬이 planning의 causal lever"라는 강한 주장은 이 데이터로 지지 안 됨. 이전 NTK 결론([[gradient_conflict_results]] "결합=진단적, lever 아님, 9ep+3ep negative")과 정합.
+**Devil**: (a) plan 급개선이 **후반 에폭+cosine lr 감소**와 겹쳐 수술 고유효과와 스케줄 효과가 교란됨(§6.3-4). (b) 완주본이 straight-6ep보다 나은 게 "수술" 때문인지 "3ep 저-lr finetune" 자체 때문인지 불명 — **수술 없는 동일-스케줄 finetune 대조군** 부재. (c) 단일 seed. → "정렬이 planning의 causal lever"는 여전히 미확정이나, 예비(5ep)의 "neutral 채널이 주원천" 주장은 완주 데이터에서 **약화**. 이전 NTK 결론([[project_gradient_research]] "결합=진단적, lever 아님")과의 정합성은 재검토 필요.
 
 **미해결 ablation**: 안정화가 (a)ego-plan 충돌제거 때문인지 (b)수술의 전체 grad 축소 때문인지 → **α_bad=0(drop) vs −1(flip)** 비교로 분리 필요.
 
@@ -119,9 +123,10 @@ ego bad성분 반전(cos_plan −0.35, α_bad=−1)이 ego 발산을 실제 감�
 
 ## 8. 상태 & 다음 스텝
 
-- ATTITTUD full 3ep 완주 대기(현재 ~95%, resume 이력 있음: iter_56260에서 재개, ckpt 간격 5000). 완주본으로 §6.2 재확인.
-- **후속 아이디어**(별도 노트 `.omc/research/idea_planning_parasitic_aligned_aux.md`): "plan을 update 안 하고 aligned-aux(α_neutral=0)만으로 planning이 학습되는가" — 정렬 채널을 단독 격리한 인과 실험. go/no-go는 per-sample jsonl로 정렬에너지 정량화 먼저.
-- 공정 planning 비교를 위한 대안: 동일 3ep 시작점 + **일반 batch16 3ep** baseline, 또는 조기 checkpoint(stage2-1ep)에서 finetune해 희석 완화.
+- ✅ **완주 완료**(iter_84390) + 완주본 full eval 반영(§6.2). plan L2 0.6632로 straight-6ep(0.7473) 대비 −11.3%.
+- **공정 대조 필요(우선순위)**: 동일 3ep 시작점 + **수술 없는 batch16(또는 b1) 3ep finetune, 동일 cosine lr**. 이게 없으면 "수술 vs 저-lr finetune 스케줄" 분리 불가.
+- **후속 실험 진행 중(E11)**: 별도 worktree `HiP-AD-aligned`(브랜치 `nusc/aligned-aux`)에서 "**plan을 나침반으로만 쓰고 aligned-aux만으로 학습**"(α_neutral=0 + plan 미적용 + head/backbone/neck freeze). `AlignedAuxOptimizerHook`. 현재 GPU0 학습 중, freeze 검증됨(planning 누수 0), 조기신호 span_cover≈0.6%(aux⊥plan). 보고서 `HiP-AD-aligned/docs/E11_aligned_aux_experiment_report.md`.
+- seed 반복(2~3)으로 error bar 확보 권장.
 
 ---
 
