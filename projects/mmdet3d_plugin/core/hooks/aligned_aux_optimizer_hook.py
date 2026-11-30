@@ -123,11 +123,31 @@ class AlignedAuxOptimizerHook(ATTITTUDOptimizerHook):
         gradient (freezing after the first forward would leak one step)."""
         if hasattr(super(), 'before_run'):
             super().before_run(runner)
-        self._apply_freeze(runner.model)
+        n_t, n_p = self._apply_freeze(runner.model)
+        inner = runner.model.module if hasattr(runner.model, 'module') else runner.model
+        trainable = sum(p.numel() for p in inner.parameters() if p.requires_grad)
+        total = sum(p.numel() for p in inner.parameters())
+        # log through the runner's (mmdet, file-backed) logger so the freeze is
+        # visibly confirmed in the training log.
+        runner.logger.info(
+            f"[AlignedAux] before_run froze {n_t} tensors ({n_p:,} params) "
+            f"matching {self.freeze_layers}; trainable {trainable:,}/{total:,} "
+            f"({100.0 * trainable / max(total, 1):.1f}%) | gate_mode={self.gate_mode} "
+            f"apply_primary={self.apply_primary} renorm={self.renorm}")
+        # sanity: every planning-head parameter must be frozen.
+        plan_pat = [f for f in self.freeze_layers if f.startswith('plan_')]
+        leaked = [n for n, p in inner.named_parameters()
+                  if p.requires_grad and any(f in n for f in plan_pat)]
+        if leaked:
+            runner.logger.warning(
+                f"[AlignedAux] WARNING {len(leaked)} planning params still "
+                f"trainable, e.g. {leaked[:3]}")
+        else:
+            runner.logger.info("[AlignedAux] planning head fully frozen (0 leaks)")
 
     def _apply_freeze(self, model):
         if self._frozen_done or not self.freeze_layers:
-            return
+            return 0, 0
         inner = model.module if hasattr(model, 'module') else model
         n_t = n_p = 0
         for name, p in inner.named_parameters():
@@ -142,6 +162,7 @@ class AlignedAuxOptimizerHook(ATTITTUDOptimizerHook):
             f"{self.apply_primary} renorm={self.renorm} | froze {n_t} tensors "
             f"({n_p:,} params) matching {self.freeze_layers}")
         self._frozen_done = True
+        return n_t, n_p
 
     def _lazy_init(self, model):
         # Freeze first (idempotent) so get_shared_parameters_grouped's
